@@ -24,3 +24,19 @@ And thanks to many open source engines where I've gained inspiration from, most 
 **Techniques Used in Engine:**
 
 More information about Mr Bob can be found on chessprogramming wiki [here](https://www.chessprogramming.org/Mr_Bob).
+
+## Android ARM64 NEON build
+
+An Android/Bionic ARM64 build is available through the repository's GitHub Actions workflow. It targets Android API 24 and ARMv8-A with NEON enabled; it does not enable AVX2 or DotProd. The default NNUE is embedded in the executable using `INCBIN`. If the network is absent from a source archive, `scripts/fetch-network.sh` downloads the exact filename referenced by `src/main.cpp` from the upstream `bobsquared/Mr_Bob_Chess` repository and verifies its expected serialized size before compilation.
+
+The Android build includes NEON implementations for the NNUE dense output layer, ReLU activation, and incremental int16 accumulator updates. Existing x86 AVX2 implementations remain enabled on x86 builds; Android uses the ARM NEON path instead.
+
+The Android search worker uses a 4 MiB pthread stack. Quiescence search is capped at `MAX_PLY` to prevent a long forcing sequence from exceeding the bounded search stack. Desktop thread creation and stack sizing are unchanged.
+
+Build locally from the repository root after installing Android NDK r27c:
+
+```sh
+make -C src android-arm64 ANDROID_NDK_HOME=/path/to/android-ndk-r27c
+```
+
+The resulting executable is written to `dist/mr-bob-android-arm64-neon`.

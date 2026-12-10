@@ -1,0 +1,41 @@
+Mr Bob v2.0.0 — Android ARM64 NEON port
+
+Build target
+- Android Bionic, aarch64-linux-android, Android API 24.
+- Android NDK r27c (27.2.12479018).
+- ARMv8-A + NEON baseline; DotProd is not enabled.
+- PIE executable with 16 KiB maximum/common linker page-size settings.
+- Static C++ runtime selection; no libc++_shared.so deployment requirement.
+
+Ported implementation
+- Kept the existing x86 AVX2 dense-layer implementation and restricted its
+  intrinsic header to x86 builds that actually enable USE_AVX2.
+- Added an AArch64 NEON implementation for the int8 x uint8 NNUE output layer.
+  It preserves the AVX2 _mm256_maddubs_epi16 pairwise signed-int16 saturation
+  before accumulating the pair values into int32.
+- Added NEON int32 ReLU clamp and narrowing/packing.
+- Added NEON int16 incremental accumulator add/remove operations.
+- Retained scalar fallback implementations for other architectures/build modes.
+
+Android thread-stack and recursion safety
+- Android UCI search worker is created with a 4 MiB pthread stack.
+- Non-Android builds retain their original detached std::thread behavior.
+- Quiescence search now stops at MAX_PLY - 1 and returns a dampened static
+  evaluation, preventing unbounded capture/check recursion beyond the search
+  stack and Board move-history limits.
+- Large persistent ThreadData/history and NNUE model structures remain
+  heap-backed.
+
+Build/network handling
+- Added an NDK r27c Android Bionic Makefile target.
+- Added native ARM64 validation and Android build workflows.
+- Added a source-level Android stack audit.
+- Added a NEON dense/ReLU/accumulator differential test for native ARM64 CI.
+- Added a network fetch script that reads the embedded NNUE path from
+  src/main.cpp and validates the exact serialized byte count before building.
+- The source archive did not include the NNUE file; no dummy/placeholder model
+  is included in this port or its archives.
+
+No engine search, move generation, time management, or evaluation formulas were
+intentionally changed. The qsearch maximum-ply guard is a bounded-recursion
+safety correction.
