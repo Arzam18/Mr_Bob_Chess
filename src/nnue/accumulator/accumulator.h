@@ -8,6 +8,9 @@
 #include <vector>
 #include <algorithm>
 #include <cmath>
+#if defined(__aarch64__) || defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 template <int ins, int outs>
 class Accumulator {
@@ -111,6 +114,36 @@ void Accumulator<ins, outs>::UpdateNNUEFeatures(const Layer::Linear<int16_t, ins
         }
     }
 
+#if defined(__aarch64__) || defined(__ARM_NEON)
+    static_assert(outs % 8 == 0, "NEON accumulator width must be divisible by 8");
+    for (int i = 0; i < 12; i++) {
+        while (addFeatures[i]) {
+            const int bitIndex = __builtin_ctzll(addFeatures[i]);
+            const int loc = (i << 6) + bitIndex;
+            const int16_t* weights = layer.weights + loc * outs;
+            for (int j = 0; j < outs; j += 8) {
+                const int16x8_t current = vld1q_s16(outputVector + j);
+                const int16x8_t feature = vld1q_s16(weights + j);
+                vst1q_s16(outputVector + j, vaddq_s16(current, feature));
+            }
+            addFeatures[i] &= addFeatures[i] - 1;
+        }
+    }
+
+    for (int i = 0; i < 12; i++) {
+        while (removeFeatures[i]) {
+            const int bitIndex = __builtin_ctzll(removeFeatures[i]);
+            const int loc = (i << 6) + bitIndex;
+            const int16_t* weights = layer.weights + loc * outs;
+            for (int j = 0; j < outs; j += 8) {
+                const int16x8_t current = vld1q_s16(outputVector + j);
+                const int16x8_t feature = vld1q_s16(weights + j);
+                vst1q_s16(outputVector + j, vsubq_s16(current, feature));
+            }
+            removeFeatures[i] &= removeFeatures[i] - 1;
+        }
+    }
+#else
     for (int i = 0; i < 12; i++) {
         while (addFeatures[i]) {
             int bitIndex = __builtin_ctzll(addFeatures[i]);
@@ -132,6 +165,7 @@ void Accumulator<ins, outs>::UpdateNNUEFeatures(const Layer::Linear<int16_t, ins
             removeFeatures[i] &= removeFeatures[i] - 1;
         }
     }
+#endif
 
 }
 
