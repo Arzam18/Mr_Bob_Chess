@@ -2,11 +2,17 @@
 #define LAYER_H
 
 #include <vector>
+#include <algorithm>
 #include <cstdint>
 #include <iostream>
 #include <fstream>
 #include <random>
+#if defined(USE_AVX2) && (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86))
 #include <immintrin.h>
+#endif
+#if defined(__aarch64__) || defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 namespace Layer {
 
@@ -91,7 +97,7 @@ namespace Layer {
             }
         }
 
-        #ifdef USE_AVX2
+        #if defined(USE_AVX2) && (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86))
         void execute(const uint8_t* const inputVector, int32_t* outputVector) {
             const __m256i ones = _mm256_set1_epi16(1);
 
@@ -140,6 +146,59 @@ namespace Layer {
 
         }
 
+        #elif defined(__aarch64__) || defined(__ARM_NEON)
+        // ARM64 NEON version of the AVX2 maddubs/madd kernel.
+        // The AVX2 path saturates each adjacent pair of uint8*signed-int8
+        // products to int16 before accumulating. This implementation preserves
+        // that exact arithmetic, including saturation at both positive and
+        // negative limits, while widening safely on NEON.
+        void execute(const uint8_t* const inputVector, int32_t* outputVector) {
+            static_assert(ins % 16 == 0, "NEON dense-layer input width must be divisible by 16");
+
+            if (grads) {
+                for (int i = 0; i < ins; i++) {
+                    grads->inputVector[i] = inputVector[i];
+                }
+            }
+
+            int32x4_t accumLow = vdupq_n_s32(0);
+            int32x4_t accumHigh = vdupq_n_s32(0);
+
+            // This engine's only inference dense layer has one logical output.
+            // The network stores padded output rows, but only output zero is
+            // consumed by NNCPP::evaluate().
+            for (int j = 0; j < ins; j += 16) {
+                const uint8x16_t in8 = vld1q_u8(inputVector + j);
+                const int8x16_t w8 = vld1q_s8(reinterpret_cast<const int8_t*>(weights + j));
+
+                const uint16x8_t inLoU16 = vmovl_u8(vget_low_u8(in8));
+                const uint16x8_t inHiU16 = vmovl_u8(vget_high_u8(in8));
+                const int16x8_t wLo = vmovl_s8(vget_low_s8(w8));
+                const int16x8_t wHi = vmovl_s8(vget_high_s8(w8));
+
+                const int16x8_t inLo = vreinterpretq_s16_u16(inLoU16);
+                const int16x8_t inHi = vreinterpretq_s16_u16(inHiU16);
+
+                const int32x4_t p0 = vmull_s16(vget_low_s16(inLo), vget_low_s16(wLo));
+                const int32x4_t p1 = vmull_s16(vget_high_s16(inLo), vget_high_s16(wLo));
+                const int32x4_t p2 = vmull_s16(vget_low_s16(inHi), vget_low_s16(wHi));
+                const int32x4_t p3 = vmull_s16(vget_high_s16(inHi), vget_high_s16(wHi));
+
+                // Pair adjacent products, then saturate to signed int16 exactly
+                // as _mm256_maddubs_epi16 does on the x86 AVX2 path.
+                const int32x4_t pairLo32 = vpaddq_s32(p0, p1);
+                const int32x4_t pairHi32 = vpaddq_s32(p2, p3);
+                const int16x4_t pairLo16 = vqmovn_s32(pairLo32);
+                const int16x4_t pairHi16 = vqmovn_s32(pairHi32);
+                const int16x8_t pairs16 = vcombine_s16(pairLo16, pairHi16);
+
+                accumLow = vaddq_s32(accumLow, vmovl_s16(vget_low_s16(pairs16)));
+                accumHigh = vaddq_s32(accumHigh, vmovl_s16(vget_high_s16(pairs16)));
+            }
+
+            const int32_t sum = vaddvq_s32(vaddq_s32(accumLow, accumHigh));
+            outputVector[0] = static_cast<int32_t>(scaleC * (sum + biases[0] * scaleA));
+        }
         #else
         void execute(const uint8_t* const inputVector, int32_t* outputVector) {
             if (grads) {

@@ -5,7 +5,9 @@
 
 #include "activation.h"
 #include <algorithm>
-#include <immintrin.h>
+#if defined(__aarch64__) || defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 template <int size>
 struct CRelu {
@@ -39,9 +41,27 @@ void CRelu<size>::execute(const int32_t* const inputVector, uint8_t* outputVecto
         }
     }
 
+#if defined(__aarch64__) || defined(__ARM_NEON)
+    const int32x4_t zero = vdupq_n_s32(0);
+    const int32x4_t upper = vdupq_n_s32(static_cast<int32_t>(scale));
+    int i = 0;
+    for (; i + 8 <= size; i += 8) {
+        int32x4_t lo = vmaxq_s32(vld1q_s32(inputVector + i), zero);
+        int32x4_t hi = vmaxq_s32(vld1q_s32(inputVector + i + 4), zero);
+        lo = vminq_s32(lo, upper);
+        hi = vminq_s32(hi, upper);
+        const int16x4_t lo16 = vqmovn_s32(lo);
+        const int16x4_t hi16 = vqmovn_s32(hi);
+        vst1_u8(outputVector + i, vqmovun_s16(vcombine_s16(lo16, hi16)));
+    }
+    for (; i < size; ++i) {
+        outputVector[i] = std::clamp(inputVector[i], 0, static_cast<int>(scale));
+    }
+#else
     for (int i = 0; i < size; i++) {
         outputVector[i] = std::clamp(inputVector[i], 0, static_cast<int>(scale));
     }
+#endif
 
 }
 
