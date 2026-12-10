@@ -171,6 +171,13 @@ int Search::qsearch(Board &b, ThreadData &td, int depth, int alpha, int beta, in
         return 2 * (td.nodes & 1) - 1;
     }
 
+    // Match the main search's MAX_PLY guard. Without this, a long forcing
+    // capture/check sequence could keep qsearch recursing beyond the bounded
+    // search stack and Board move-history storage.
+    if (ply >= MAX_PLY - 1) {
+        return EVAL::dampenEval(EVAL::evaluate(b), b.state.halfMoves);
+    }
+
     // Probe Transpostion Table:
     bool isPv = alpha == beta - 1? false : true;
     TTEntry hashedBoard;

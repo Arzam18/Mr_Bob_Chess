@@ -5,10 +5,68 @@
 #include <thread>
 #include <climits>
 #include "transpositionTable.h"
+#if defined(__ANDROID__)
+#include <pthread.h>
+#include <memory>
+#endif
 
 
 
 void startPosMoves(Board &b, std::string moves);
+
+
+#if defined(__ANDROID__)
+namespace {
+struct AndroidSearchThreadArgs {
+    Search* search;
+    Board* board;
+    int depth;
+    int nodes;
+    int wtime;
+    int btime;
+    int winc;
+    int binc;
+    int movesToGo;
+    bool analysis;
+};
+
+void* RunAndroidSearch(void* opaque) {
+    std::unique_ptr<AndroidSearchThreadArgs> args(static_cast<AndroidSearchThreadArgs*>(opaque));
+    args->search->beginSearch(*args->board, args->depth, args->nodes,
+                              args->wtime, args->btime, args->winc,
+                              args->binc, args->movesToGo, args->analysis);
+    return nullptr;
+}
+
+bool StartAndroidSearch(Search& search, Board& board, int depth, int nodes,
+                        int wtime, int btime, int winc, int binc,
+                        int movesToGo, bool analysis) {
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0) return false;
+
+    constexpr size_t androidSearchStackBytes = 4U * 1024U * 1024U;
+    int attrResult = pthread_attr_setstacksize(&attr, androidSearchStackBytes);
+    if (attrResult != 0) {
+        pthread_attr_destroy(&attr);
+        return false;
+    }
+
+    auto* args = new AndroidSearchThreadArgs{
+        &search, &board, depth, nodes, wtime, btime, winc, binc, movesToGo, analysis
+    };
+    pthread_t thread;
+    int createResult = pthread_create(&thread, &attr, RunAndroidSearch, args);
+    pthread_attr_destroy(&attr);
+    if (createResult != 0) {
+        delete args;
+        return false;
+    }
+    pthread_detach(thread);
+    return true;
+}
+} // namespace
+#endif
+
 
 
 
@@ -45,7 +103,9 @@ void NewGameCommand::execute() {
 
 
 void GoCommand::execute() {
+#if !defined(__ANDROID__)
     std::thread thr;
+#endif
     int wtime = INT_MAX;
     int btime = INT_MAX;
     int winc = 0;
@@ -97,8 +157,14 @@ void GoCommand::execute() {
         Perft(b, perft);
     }
     else {
+#if defined(__ANDROID__)
+        if (!StartAndroidSearch(s, b, depth, nodes, wtime, btime, winc, binc, movestogo, analysis)) {
+            std::cerr << "info string error: failed to create Android search thread with 4 MiB stack" << std::endl;
+        }
+#else
         thr = std::thread(&Search::beginSearch, &s, std::ref(b), depth, nodes, wtime, btime, winc, binc, movestogo, analysis);
         thr.detach();
+#endif
     }
     
 }
